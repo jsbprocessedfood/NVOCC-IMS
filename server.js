@@ -69,7 +69,9 @@ function loadDatabase() {
 
 function saveDatabase() {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(invoiceDatabase, null, 2), 'utf8');
+    const tempFile = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tempFile, JSON.stringify(invoiceDatabase, null, 2), 'utf8');
+    fs.renameSync(tempFile, DB_FILE);
     console.log(`💾 Database saved (${Object.keys(invoiceDatabase).length} invoices)`);
   } catch (err) {
     console.error('❌ Error saving database:', err.message);
@@ -464,6 +466,94 @@ app.delete('/api/invoice/:invNo', (req, res) => {
   broadcast('INVOICE_DELETED_SYNC', {
     invNo,
     deletedBy: 'REST_API',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Save or update multiple invoices in one transaction
+app.post('/api/invoices/bulk', (req, res) => {
+  try {
+    const records = req.body.records;
+    if (!Array.isArray(records)) {
+      return res.status(400).json({ error: 'records must be an array' });
+    }
+
+    const timestamp = new Date().toISOString();
+    records.forEach(record => {
+      const invNo = record.invNo;
+      if (!invNo) return;
+      invoiceDatabase[invNo] = {
+        ...record,
+        savedAt: record.savedAt || timestamp
+      };
+    });
+
+    saveDatabase();
+    broadcast('FULL_SYNC_TRIGGERED', {
+      source: 'BULK_REST_API',
+      count: Object.keys(invoiceDatabase).length,
+      timestamp
+    });
+
+    res.json({
+      success: true,
+      saved: records.length,
+      timestamp
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Reporting dataset: invoices plus server-calculated totals
+app.get('/api/reports/invoices', (req, res) => {
+  const invoices = Object.values(invoiceDatabase).map(inv => {
+    let taxable = 0;
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+    let grand = 0;
+
+    (inv.items || []).forEach(item => {
+      const qty = parseFloat(item.qty) || 0;
+      const rate = parseFloat(item.rate) || 0;
+      const exRate = parseFloat(item.exRate) || 1;
+      const gstRate = parseFloat(item.gstRate !== undefined ? item.gstRate : item.igstRate) || 0;
+      const taxAmt = qty * rate * (exRate > 0 ? exRate : 1);
+      const sellerCode = String(inv.compGSTIN || "").match(/^(\d{2})/)?.[1];
+      const buyerCode = String(inv.billToGSTIN || "").match(/^(\d{2})/)?.[1];
+      const intra = sellerCode && buyerCode && sellerCode === buyerCode;
+      const cgstAmt = intra ? taxAmt * ((gstRate / 2) / 100) : 0;
+      const sgstAmt = intra ? taxAmt * ((gstRate / 2) / 100) : 0;
+      const igstAmt = intra ? 0 : taxAmt * (gstRate / 100);
+
+      taxable += taxAmt;
+      cgst += cgstAmt;
+      sgst += sgstAmt;
+      igst += igstAmt;
+      grand += taxAmt + cgstAmt + sgstAmt + igstAmt;
+    });
+
+    return {
+      invNo: inv.invNo,
+      invDate: inv.invDate,
+      billToName: inv.billToName,
+      billToGSTIN: inv.billToGSTIN,
+      vessel: inv.vessel,
+      blNo: inv.blNo,
+      taxable,
+      cgst,
+      sgst,
+      igst,
+      grand,
+      savedAt: inv.savedAt,
+      savedBy: inv.savedBy
+    };
+  });
+
+  res.json({
+    count: invoices.length,
+    invoices,
     timestamp: new Date().toISOString()
   });
 });

@@ -200,16 +200,25 @@ function unregisterDeletedInvoice(invNo) {
 function mergeDatabaseRecords(remoteData, sourceName, showAlert = false) {
   const deletedList = getDeletedInvoicesRegistry();
   let addedCount = 0;
+  const isAuthoritativeSource =
+    sourceName === "Local Server" ||
+    sourceName === "Live Server" ||
+    sourceName.includes("GitHub Central");
 
-  for (const [invNo, record] of Object.entries(remoteData)) {
-    // If user explicitly deleted this invoice locally, do not force-re-add it
-    if (deletedList.includes(invNo)) {
-      continue;
+  if (isAuthoritativeSource) {
+    const nextDB = {};
+    for (const [invNo, record] of Object.entries(remoteData)) {
+      nextDB[invNo] = record;
+      if (!inMemoryDB[invNo]) addedCount++;
     }
-
-    if (!inMemoryDB[invNo]) {
-      inMemoryDB[invNo] = record;
-      addedCount++;
+    inMemoryDB = nextDB;
+  } else {
+    for (const [invNo, record] of Object.entries(remoteData)) {
+      if (deletedList.includes(invNo)) continue;
+      if (!inMemoryDB[invNo]) {
+        inMemoryDB[invNo] = record;
+        addedCount++;
+      }
     }
   }
 
@@ -271,6 +280,9 @@ function initCentralDBSync(forceAlert = false) {
 
   // Connect WebSocket for Real-Time Multi-User Sync if local server is running
   connectWebSocketSync();
+
+  // Poll the shared server even when WebSocket is unavailable or reconnecting.
+  setInterval(fetchCentralDB, 5000);
 }
 
 function connectWebSocketSync() {
@@ -293,10 +305,12 @@ function connectWebSocketSync() {
     centralWebSocket.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
-        if (msg.type === 'FULL_SYNC' || msg.type === 'FULL_SYNC_TRIGGERED') {
+        if (msg.type === 'FULL_SYNC') {
           if (msg.payload && typeof msg.payload === 'object') {
             mergeDatabaseRecords(msg.payload, "Live Server");
           }
+        } else if (msg.type === 'FULL_SYNC_TRIGGERED') {
+          fetchCentralDB();
         } else if (msg.type === 'INVOICE_UPDATED') {
           if (msg.payload && msg.payload.invNo && msg.payload.invoice) {
             inMemoryDB[msg.payload.invNo] = msg.payload.invoice;
@@ -328,7 +342,17 @@ function connectWebSocketSync() {
 }
 
 function fetchCentralDB() {
-  initCentralDBSync(true);
+  fetch("/api/load-db")
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    })
+    .then(data => {
+      if (data && typeof data === 'object') {
+        mergeDatabaseRecords(data, "Local Server", false);
+      }
+    })
+    .catch(() => {});
 }
 
 function updateSyncBadge(statusClass, text) {
@@ -1188,22 +1212,11 @@ function saveInvoiceToDB() {
   .then(resData => {
     console.log("💾 Central Server save response:", resData);
     updateSyncBadge("connected", `🟢 Central Sync: ${Object.keys(inMemoryDB).length} DB Records`);
+    fetchCentralDB();
   })
   .catch(err => {
     console.warn("⚠️ Central REST save error:", err.message);
   });
-
-  // 3. Broadcast over WebSocket
-  if (centralWebSocket && centralWebSocket.readyState === WebSocket.OPEN) {
-    try {
-      centralWebSocket.send(JSON.stringify({
-        type: 'SAVE_INVOICE',
-        payload: { invNo, invoiceData: invoiceRecord }
-      }));
-    } catch (e) {
-      console.warn("WS send error:", e);
-    }
-  }
 
   updateDBBadgeCount();
   const docLabel = isCN ? "Credit Note" : "Invoice";
@@ -1508,19 +1521,11 @@ function deleteInvoiceFromDB(invNo) {
 
   fetch(`/api/invoice/${encodeURIComponent(invNo)}`, { method: "DELETE" })
     .then(res => res.json())
-    .then(data => console.log("🗑️ Central REST Delete response:", data))
+    .then(data => {
+      console.log("🗑️ Central REST Delete response:", data);
+      fetchCentralDB();
+    })
     .catch(err => console.warn("Central REST delete error:", err));
-
-  if (centralWebSocket && centralWebSocket.readyState === WebSocket.OPEN) {
-    try {
-      centralWebSocket.send(JSON.stringify({
-        type: 'DELETE_INVOICE',
-        payload: { invNo }
-      }));
-    } catch (e) {
-      console.warn("WS delete send error:", e);
-    }
-  }
 
   updateDBBadgeCount();
   renderInvoiceDBList();
