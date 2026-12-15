@@ -112,7 +112,7 @@ const SAMPLE_INVOICE_DATA = {
       cur: "INR",
       rate: 32000,
       exRate: 1,
-      igstRate: 18
+      gstRate: 18
     },
     {
       description: "MANDATORY USER CHARGE",
@@ -122,7 +122,7 @@ const SAMPLE_INVOICE_DATA = {
       cur: "INR",
       rate: 170,
       exRate: 1,
-      igstRate: 18
+      gstRate: 18
     }
   ]
 };
@@ -517,7 +517,7 @@ function setupEventListeners() {
       cur: "INR",
       rate: 0,
       exRate: 1,
-      igstRate: 18
+      gstRate: 18
     });
     updateLivePreview();
   });
@@ -590,7 +590,7 @@ function loadInvoiceData(data) {
       cur: "INR",
       rate: 0,
       exRate: 1,
-      igstRate: 18
+      gstRate: 18
     });
   }
 
@@ -721,7 +721,7 @@ function resetForm() {
       cur: "INR",
       rate: 0,
       exRate: 1,
-      igstRate: 18
+      gstRate: 18
     });
     updateLivePreview();
   }
@@ -782,8 +782,8 @@ function addItemCard(data) {
         <input type="number" class="form-control item-exrate" value="${data.exRate || 1}" step="0.01">
       </div>
       <div class="form-group form-grid-full">
-        <label>IGST Rate (%)</label>
-        <input type="number" class="form-control item-igstrate" value="${data.igstRate !== undefined ? data.igstRate : 18}" step="0.1">
+        <label>GST Rate (%)</label>
+        <input type="number" class="form-control item-gstrate" value="${data.gstRate !== undefined ? data.gstRate : (data.igstRate !== undefined ? data.igstRate : 18)}" step="0.1">
       </div>
     </div>
   `;
@@ -985,6 +985,8 @@ function renderQRCodeFromText(text) {
   tbody.innerHTML = "";
 
   let grandTaxable = 0;
+  let grandCGST = 0;
+  let grandSGST = 0;
   let grandIGST = 0;
   let grandTotal = 0;
 
@@ -996,14 +998,21 @@ function renderQRCodeFromText(text) {
     const cur = card.querySelector(".item-cur").value || "INR";
     const rate = parseFloat(card.querySelector(".item-rate").value) || 0;
     const exRate = parseFloat(card.querySelector(".item-exrate").value) || 1;
-    const igstRate = parseFloat(card.querySelector(".item-igstrate").value) || 0;
+    const gstRate = parseFloat(card.querySelector(".item-gstrate").value) || 0;
 
     const taxableAmount = qty * rate * (exRate > 0 ? exRate : 1);
-    const igstAmount = taxableAmount * (igstRate / 100);
-    const totalRowAmount = taxableAmount + igstAmount;
+    const gstParts = calculateGSTParts(
+      taxableAmount,
+      gstRate,
+      document.getElementById("compGSTIN").value,
+      document.getElementById("billToGSTIN").value
+    );
+    const totalRowAmount = taxableAmount + gstParts.cgst + gstParts.sgst + gstParts.igst;
 
     grandTaxable += taxableAmount;
-    grandIGST += igstAmount;
+    grandCGST += gstParts.cgst;
+    grandSGST += gstParts.sgst;
+    grandIGST += gstParts.igst;
     grandTotal += totalRowAmount;
 
     const tr = document.createElement("tr");
@@ -1016,8 +1025,10 @@ function renderQRCodeFromText(text) {
       <td class="text-right">${formatCurrency(rate)}</td>
       <td>${exRate !== 1 ? exRate : ''}</td>
       <td class="text-right">${formatCurrency(taxableAmount)}</td>
-      <td>${igstRate}</td>
-      <td class="text-right">${formatCurrency(igstAmount)}</td>
+      <td>${gstRate}</td>
+      <td class="text-right">${formatCurrency(gstParts.cgst)}</td>
+      <td class="text-right">${formatCurrency(gstParts.sgst)}</td>
+      <td class="text-right">${formatCurrency(gstParts.igst)}</td>
       <td class="text-right">${formatCurrency(totalRowAmount)}</td>
     `;
     tbody.appendChild(tr);
@@ -1038,11 +1049,15 @@ function renderQRCodeFromText(text) {
     <td style="border-bottom: none;"></td>
     <td style="border-bottom: none;"></td>
     <td style="border-bottom: none;"></td>
+    <td style="border-bottom: none;"></td>
+    <td style="border-bottom: none;"></td>
   `;
   tbody.appendChild(eoeRow);
 
   // Update Totals display
   document.getElementById("viewTotalTaxable").textContent = formatCurrency(grandTaxable);
+  document.getElementById("viewTotalCGST").textContent = formatCurrency(grandCGST);
+  document.getElementById("viewTotalSGST").textContent = formatCurrency(grandSGST);
   document.getElementById("viewTotalIGST").textContent = formatCurrency(grandIGST);
   document.getElementById("viewTotalGrand").textContent = formatCurrency(grandTotal);
 
@@ -1081,7 +1096,7 @@ function saveInvoiceToDB() {
       cur: card.querySelector(".item-cur").value || "INR",
       rate: parseFloat(card.querySelector(".item-rate").value) || 0,
       exRate: parseFloat(card.querySelector(".item-exrate").value) || 1,
-      igstRate: parseFloat(card.querySelector(".item-igstrate").value) || 0
+      gstRate: parseFloat(card.querySelector(".item-gstrate").value) || 0
     });
   });
 
@@ -1240,9 +1255,32 @@ function populateMasterCompanyFilter() {
   filterSelect.value = currentVal || "ALL";
 }
 
+function calculateGSTParts(taxableAmount, gstRate, sellerGSTIN, buyerGSTIN) {
+  const sellerStateCode = String(sellerGSTIN || "").trim().match(/^(\d{2})/)?.[1];
+  const buyerStateCode = String(buyerGSTIN || "").trim().match(/^(\d{2})/)?.[1];
+  const isIntraState = sellerStateCode && buyerStateCode && sellerStateCode === buyerStateCode;
+
+  if (isIntraState) {
+    const splitRate = gstRate / 2;
+    return {
+      cgst: taxableAmount * (splitRate / 100),
+      sgst: taxableAmount * (splitRate / 100),
+      igst: 0
+    };
+  }
+
+  return {
+    cgst: 0,
+    sgst: 0,
+    igst: taxableAmount * (gstRate / 100)
+  };
+}
+
 function calculateInvoiceTotals(inv) {
   let taxable = 0;
   let igst = 0;
+  let cgst = 0;
+  let sgst = 0;
   let grand = 0;
 
   if (inv.items && Array.isArray(inv.items)) {
@@ -1250,20 +1288,22 @@ function calculateInvoiceTotals(inv) {
       const qty = parseFloat(item.qty) || 0;
       const rate = parseFloat(item.rate) || 0;
       const exRate = parseFloat(item.exRate) || 1;
-      const igstRate = parseFloat(item.igstRate) || 0;
+      const gstRate = parseFloat(item.gstRate !== undefined ? item.gstRate : item.igstRate) || 0;
 
       const taxAmt = qty * rate * (exRate > 0 ? exRate : 1);
-      const igstAmt = taxAmt * (igstRate / 100);
+      const taxParts = calculateGSTParts(taxAmt, gstRate, inv.compGSTIN, inv.billToGSTIN);
 
       taxable += taxAmt;
-      igst += igstAmt;
-      grand += (taxAmt + igstAmt);
+      cgst += taxParts.cgst;
+      sgst += taxParts.sgst;
+      igst += taxParts.igst;
+      grand += (taxAmt + taxParts.cgst + taxParts.sgst + taxParts.igst);
     });
   } else if (inv.grandTotalText) {
     grand = parseFloat(inv.grandTotalText.replace(/,/g, '')) || 0;
   }
 
-  return { taxable, igst, grand };
+  return { taxable, cgst, sgst, igst, grand };
 }
 
 function getFilteredMasterInvoices() {
@@ -1351,12 +1391,16 @@ function renderInvoiceDBList() {
 
   // Compute KPI Metrics for Filtered Dataset
   let totalTaxable = 0;
+  let totalCGST = 0;
+  let totalSGST = 0;
   let totalIGST = 0;
   let totalRevenue = 0;
 
   filteredInvoices.forEach(inv => {
     const totals = calculateInvoiceTotals(inv);
     totalTaxable += totals.taxable;
+    totalCGST += totals.cgst;
+    totalSGST += totals.sgst;
     totalIGST += totals.igst;
     totalRevenue += totals.grand;
   });
@@ -1373,7 +1417,7 @@ function renderInvoiceDBList() {
   if (document.getElementById("bulkPendingCount")) document.getElementById("bulkPendingCount").textContent = pendingAllCount;
 
   if (filteredInvoices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="12" style="text-align: center; color: var(--text-muted); padding: 2.5rem;">No matching invoices/credit notes found in database. Click "💾 Save Invoice" to add records.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="14" style="text-align: center; color: var(--text-muted); padding: 2.5rem;">No matching invoices/credit notes found in database. Click "💾 Save Invoice" to add records.</td></tr>`;
     return;
   }
 
@@ -1401,6 +1445,8 @@ function renderInvoiceDBList() {
       <td><span style="font-family: monospace;">${escapeHtml(inv.billToGSTIN || '-')}</span></td>
       <td>${escapeHtml(inv.vessel || '-')} / ${escapeHtml(inv.blNo || '-')}</td>
       <td class="text-right">₹${formatCurrency(totals.taxable)}</td>
+      <td class="text-right">₹${formatCurrency(totals.cgst)}</td>
+      <td class="text-right">₹${formatCurrency(totals.sgst)}</td>
       <td class="text-right">₹${formatCurrency(totals.igst)}</td>
       <td class="text-right"><strong>₹${formatCurrency(totals.grand)}</strong></td>
       <td>
@@ -1812,16 +1858,16 @@ function parseStructuredPDFInvoice(lines, fileName) {
         cur: itemMatch[5].trim(),
         rate: parseFloat(itemMatch[6].replace(/,/g, '')) || 0,
         exRate: parseFloat(itemMatch[7]) || 1,
-        igstRate: parseFloat(itemMatch[9]) || 5
+        gstRate: parseFloat(itemMatch[9]) || 5
       });
     }
   });
 
   if (items.length === 0) {
     items.push(
-      { description: "OCEAN FREIGHT", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 5337, exRate: 97.05, igstRate: 5 },
-      { description: "BUNKER ADJUSTMENT FACTOR", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 1363, exRate: 97.05, igstRate: 5 },
-      { description: "EMERGENCY BUNKER SURCHARGE (EXP)", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 1600, exRate: 97.05, igstRate: 5 }
+      { description: "OCEAN FREIGHT", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 5337, exRate: 97.05, gstRate: 5 },
+      { description: "BUNKER ADJUSTMENT FACTOR", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 1363, exRate: 97.05, gstRate: 5 },
+      { description: "EMERGENCY BUNKER SURCHARGE (EXP)", sacHsn: "996521", cntrType: "40RF", qty: 1, cur: "USD", rate: 1600, exRate: 97.05, gstRate: 5 }
     );
   }
 
@@ -1944,6 +1990,8 @@ function exportInvoicesToExcel(invoices) {
       "No of Containers": inv.noOfContainers,
       "Container Numbers": inv.containerNos,
       "Taxable Amount (INR)": totals.taxable,
+      "CGST Amount (INR)": totals.cgst,
+      "SGST Amount (INR)": totals.sgst,
       "IGST Amount (INR)": totals.igst,
       "Grand Total (INR)": totals.grand,
       "Grand Total in Words": inv.grandTotalText,
@@ -1958,11 +2006,11 @@ function exportInvoicesToExcel(invoices) {
         const qty = parseFloat(item.qty) || 0;
         const rate = parseFloat(item.rate) || 0;
         const exRate = parseFloat(item.exRate) || 1;
-        const igstRate = parseFloat(item.igstRate) || 0;
+        const gstRate = parseFloat(item.gstRate !== undefined ? item.gstRate : item.igstRate) || 0;
 
         const taxAmt = qty * rate * (exRate > 0 ? exRate : 1);
-        const igstAmt = taxAmt * (igstRate / 100);
-        const totalAmt = taxAmt + igstAmt;
+        const gstParts = calculateGSTParts(taxAmt, gstRate, inv.compGSTIN, inv.billToGSTIN);
+        const totalAmt = taxAmt + gstParts.cgst + gstParts.sgst + gstParts.igst;
 
         itemRows.push({
           "Invoice Number": inv.invNo,
@@ -1977,8 +2025,10 @@ function exportInvoicesToExcel(invoices) {
           "Rate": rate,
           "Ex Rate": exRate,
           "Taxable Amount (INR)": taxAmt,
-          "IGST Rate (%)": igstRate,
-          "IGST Amount (INR)": igstAmt,
+          "GST Rate (%)": gstRate,
+          "CGST Amount (INR)": gstParts.cgst,
+          "SGST Amount (INR)": gstParts.sgst,
+          "IGST Amount (INR)": gstParts.igst,
           "Total Row Amount (INR)": totalAmt
         });
       });
@@ -2013,6 +2063,8 @@ function exportInvoicesToCSV(invoices) {
       "Vessel": inv.vessel,
       "B/L Number": inv.blNo,
       "Taxable Amount": totals.taxable,
+      "CGST Amount": totals.cgst,
+      "SGST Amount": totals.sgst,
       "IGST Amount": totals.igst,
       "Grand Total": totals.grand,
       "IRN Number": inv.irnNumber || ""
@@ -2072,7 +2124,7 @@ function exportCurrentInvoiceTallyXML() {
         qty: parseFloat(card.querySelector(".item-qty").value) || 0,
         rate: parseFloat(card.querySelector(".item-rate").value) || 0,
         exRate: parseFloat(card.querySelector(".item-exrate").value) || 1,
-        igstRate: parseFloat(card.querySelector(".item-igstrate").value) || 0
+        gstRate: parseFloat(card.querySelector(".item-gstrate").value) || 0
       }))
     };
   }
@@ -2226,7 +2278,21 @@ function exportInvoicesToTallyXML(invoices) {
       xml += `            </ALLLEDGERENTRIES.LIST>\n`;
     }
 
-    // 3. Tax Ledgers (Output IGST)
+    // 3. Tax Ledgers
+    if (totals.cgst > 0) {
+      xml += `            <ALLLEDGERENTRIES.LIST>\n`;
+      xml += `              <LEDGERNAME>Output CGST</LEDGERNAME>\n`;
+      xml += `              <ISDEEMEDPOSITIVE>${isCN ? "Yes" : "No"}</ISDEEMEDPOSITIVE>\n`;
+      xml += `              <AMOUNT>${isCN ? `-${totals.cgst.toFixed(2)}` : totals.cgst.toFixed(2)}</AMOUNT>\n`;
+      xml += `            </ALLLEDGERENTRIES.LIST>\n`;
+    }
+    if (totals.sgst > 0) {
+      xml += `            <ALLLEDGERENTRIES.LIST>\n`;
+      xml += `              <LEDGERNAME>Output SGST</LEDGERNAME>\n`;
+      xml += `              <ISDEEMEDPOSITIVE>${isCN ? "Yes" : "No"}</ISDEEMEDPOSITIVE>\n`;
+      xml += `              <AMOUNT>${isCN ? `-${totals.sgst.toFixed(2)}` : totals.sgst.toFixed(2)}</AMOUNT>\n`;
+      xml += `            </ALLLEDGERENTRIES.LIST>\n`;
+    }
     if (totals.igst > 0) {
       xml += `            <ALLLEDGERENTRIES.LIST>\n`;
       xml += `              <LEDGERNAME>Output IGST 18%</LEDGERNAME>\n`;
@@ -2335,10 +2401,10 @@ function buildNICSchemaPayload(inv) {
     const qty = parseFloat(item.qty) || 1;
     const rate = parseFloat(item.rate) || 0;
     const exRate = parseFloat(item.exRate) || 1;
-    const igstRate = parseFloat(item.igstRate) || 18;
+    const gstRate = parseFloat(item.gstRate !== undefined ? item.gstRate : item.igstRate) || 18;
 
     const taxVal = qty * rate * (exRate > 0 ? exRate : 1);
-    const igstVal = taxVal * (igstRate / 100);
+    const gstParts = calculateGSTParts(taxVal, gstRate, inv.compGSTIN, inv.billToGSTIN);
 
     return {
       SlNo: String(idx + 1),
@@ -2350,11 +2416,11 @@ function buildNICSchemaPayload(inv) {
       TotAmt: taxVal,
       Discount: 0,
       AssAmt: taxVal,
-      GstRt: igstRate,
-      IgstVal: parseFloat(igstVal.toFixed(2)),
-      CgstVal: 0,
-      SgstVal: 0,
-      TotItemVal: parseFloat((taxVal + igstVal).toFixed(2))
+      GstRt: gstRate,
+      IgstVal: parseFloat(gstParts.igst.toFixed(2)),
+      CgstVal: parseFloat(gstParts.cgst.toFixed(2)),
+      SgstVal: parseFloat(gstParts.sgst.toFixed(2)),
+      TotItemVal: parseFloat((taxVal + gstParts.cgst + gstParts.sgst + gstParts.igst).toFixed(2))
     };
   });
 
@@ -2391,8 +2457,8 @@ function buildNICSchemaPayload(inv) {
     ItemList: itemList,
     ValDtls: {
       AssVal: parseFloat(totals.taxable.toFixed(2)),
-      CgstVal: 0,
-      SgstVal: 0,
+      CgstVal: parseFloat(totals.cgst.toFixed(2)),
+      SgstVal: parseFloat(totals.sgst.toFixed(2)),
       IgstVal: parseFloat(totals.igst.toFixed(2)),
       CesVal: 0,
       RndOffAmt: 0,

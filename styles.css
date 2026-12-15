@@ -570,7 +570,7 @@ textarea.form-control {
 /* Totals Row */
 .inv-totals-row {
   display: grid;
-  grid-template-columns: 1fr 120px 100px 110px;
+  grid-template-columns: 1fr 120px 100px 100px 100px 110px;
   border-bottom: 1.5px solid #000;
   font-size: 8.5pt;
   font-weight: bold;

@@ -472,6 +472,8 @@ app.delete('/api/invoice/:invNo', (req, res) => {
 app.get('/api/stats', (req, res) => {
   const invoices = Object.values(invoiceDatabase);
   let totalTaxable = 0;
+  let totalCGST = 0;
+  let totalSGST = 0;
   let totalIGST = 0;
   let totalRevenue = 0;
 
@@ -481,15 +483,30 @@ app.get('/api/stats', (req, res) => {
         const qty = parseFloat(item.qty) || 0;
         const rate = parseFloat(item.rate) || 0;
         const exRate = parseFloat(item.exRate) || 1;
-        const igstRate = parseFloat(item.igstRate) || 0;
+        const gstRate = parseFloat(item.gstRate !== undefined ? item.gstRate : item.igstRate) || 0;
         const isComm = inv.isCommercial;
 
         const taxAmt = qty * rate * (isComm ? 1 : (exRate > 0 ? exRate : 1));
-        const igstAmt = isComm ? 0 : taxAmt * (igstRate / 100);
+        const sellerStateCode = String(inv.compGSTIN || "").trim().match(/^(\d{2})/)?.[1];
+        const buyerStateCode = String(inv.billToGSTIN || "").trim().match(/^(\d{2})/)?.[1];
+        const isIntraState = sellerStateCode && buyerStateCode && sellerStateCode === buyerStateCode;
+        let cgstAmt = 0;
+        let sgstAmt = 0;
+        let igstAmt = 0;
+        if (!isComm) {
+          if (isIntraState) {
+            cgstAmt = taxAmt * ((gstRate / 2) / 100);
+            sgstAmt = taxAmt * ((gstRate / 2) / 100);
+          } else {
+            igstAmt = taxAmt * (gstRate / 100);
+          }
+        }
 
         totalTaxable += taxAmt;
+        totalCGST += cgstAmt;
+        totalSGST += sgstAmt;
         totalIGST += igstAmt;
-        totalRevenue += (taxAmt + igstAmt);
+        totalRevenue += (taxAmt + cgstAmt + sgstAmt + igstAmt);
       });
     }
   });
@@ -497,6 +514,8 @@ app.get('/api/stats', (req, res) => {
   res.json({
     totalInvoices: invoices.length,
     totalTaxable: totalTaxable.toFixed(2),
+    totalCGST: totalCGST.toFixed(2),
+    totalSGST: totalSGST.toFixed(2),
     totalIGST: totalIGST.toFixed(2),
     totalRevenue: totalRevenue.toFixed(2),
     connectedUsers: connectedUsers.size,
