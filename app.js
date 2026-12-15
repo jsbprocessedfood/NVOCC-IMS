@@ -1848,8 +1848,41 @@ function parseStructuredPDFInvoice(lines, fileName) {
   // 6. Line Items Table Parsing
   const items = [];
   lines.forEach(line => {
-    const itemMatch = line.match(/^(.+?)\s+(99\d{4})\s+([A-Z0-9]+)\s+(\d+)\s+([A-Z]{3})\s+([\d,]+\.?\d*)\s+([\d\.]+)\s+([\d,]+\.?\d*)\s+(\d+)\s+([\d,]+\.?\d*)\s+([\d,]+\.?\d*)$/);
+    const itemMatch = line.match(/^(.+?)\s+(99\d{4})(?:\s+(.*))$/);
     if (itemMatch) {
+      const remainder = (itemMatch[3] || "").trim().split(/\s+/).filter(Boolean);
+      let cntrType = "";
+      let qtyIndex = 0;
+
+      if (remainder.length > 0 && !/^\d+(?:\.\d+)?$/.test(remainder[0])) {
+        cntrType = remainder[0];
+        qtyIndex = 1;
+      }
+
+      if (remainder.length > qtyIndex + 8) {
+        const qty = parseFloat(remainder[qtyIndex]) || 1;
+        const cur = remainder[qtyIndex + 1];
+        const rate = parseFloat((remainder[qtyIndex + 2] || "").replace(/,/g, "")) || 0;
+        const exRate = parseFloat(remainder[qtyIndex + 3]) || 1;
+        const gstRate = parseFloat(remainder[qtyIndex + 5]) || 5;
+
+        items.push({
+          description: itemMatch[1].trim(),
+          sacHsn: itemMatch[2].trim(),
+          cntrType,
+          qty,
+          cur,
+          rate,
+          exRate,
+          gstRate
+        });
+      }
+    }
+
+    // Backward-compatible parser for previously generated 11-column invoices.
+    if (items.length === 0) {
+      const itemMatch = line.match(/^(.+?)\s+(99\d{4})\s+([A-Z0-9]+)\s+(\d+)\s+([A-Z]{3})\s+([\d,]+\.?\d*)\s+([\d\.]+)\s+([\d,]+\.?\d*)\s+(\d+(?:\.\d+)?)\s+([\d,]+\.?\d*)\s+([\d,]+\.?\d*)$/);
+      if (itemMatch) {
       items.push({
         description: itemMatch[1].trim(),
         sacHsn: itemMatch[2].trim(),
@@ -1860,6 +1893,7 @@ function parseStructuredPDFInvoice(lines, fileName) {
         exRate: parseFloat(itemMatch[7]) || 1,
         gstRate: parseFloat(itemMatch[9]) || 5
       });
+      }
     }
   });
 
@@ -2279,23 +2313,27 @@ function exportInvoicesToTallyXML(invoices) {
     }
 
     // 3. Tax Ledgers
+    const gstRate = inv.items && inv.items.length > 0
+      ? (parseFloat(inv.items[0].gstRate !== undefined ? inv.items[0].gstRate : inv.items[0].igstRate) || 18)
+      : 18;
+    const splitGSTRate = gstRate / 2;
     if (totals.cgst > 0) {
       xml += `            <ALLLEDGERENTRIES.LIST>\n`;
-      xml += `              <LEDGERNAME>Output CGST</LEDGERNAME>\n`;
+      xml += `              <LEDGERNAME>Output CGST ${splitGSTRate}%</LEDGERNAME>\n`;
       xml += `              <ISDEEMEDPOSITIVE>${isCN ? "Yes" : "No"}</ISDEEMEDPOSITIVE>\n`;
       xml += `              <AMOUNT>${isCN ? `-${totals.cgst.toFixed(2)}` : totals.cgst.toFixed(2)}</AMOUNT>\n`;
       xml += `            </ALLLEDGERENTRIES.LIST>\n`;
     }
     if (totals.sgst > 0) {
       xml += `            <ALLLEDGERENTRIES.LIST>\n`;
-      xml += `              <LEDGERNAME>Output SGST</LEDGERNAME>\n`;
+      xml += `              <LEDGERNAME>Output SGST ${splitGSTRate}%</LEDGERNAME>\n`;
       xml += `              <ISDEEMEDPOSITIVE>${isCN ? "Yes" : "No"}</ISDEEMEDPOSITIVE>\n`;
       xml += `              <AMOUNT>${isCN ? `-${totals.sgst.toFixed(2)}` : totals.sgst.toFixed(2)}</AMOUNT>\n`;
       xml += `            </ALLLEDGERENTRIES.LIST>\n`;
     }
     if (totals.igst > 0) {
       xml += `            <ALLLEDGERENTRIES.LIST>\n`;
-      xml += `              <LEDGERNAME>Output IGST 18%</LEDGERNAME>\n`;
+      xml += `              <LEDGERNAME>Output IGST ${gstRate}%</LEDGERNAME>\n`;
       xml += `              <ISDEEMEDPOSITIVE>${isCN ? "Yes" : "No"}</ISDEEMEDPOSITIVE>\n`;
       xml += `              <AMOUNT>${isCN ? `-${totals.igst.toFixed(2)}` : totals.igst.toFixed(2)}</AMOUNT>\n`;
       xml += `            </ALLLEDGERENTRIES.LIST>\n`;
